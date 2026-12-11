@@ -1,0 +1,8 @@
+{
+  "firestore": {
+    "databaseId": "ai-studio-careerpilot-6925a291-9c76-4b09-9a91-e8fe814e4858",
+    "rules": "firestore.rules",
+    "edition": "ENTERPRISE",
+    "dataAccessMode": "FIRESTORE_NATIVE"
+  }
+}

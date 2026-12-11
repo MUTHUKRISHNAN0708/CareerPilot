@@ -1,0 +1,574 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'mkrishnan0708@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidLearningStatus(status) {
+      return status in ['not_started', 'pending', 'in_progress', 'completed'];
+    }
+
+    function isBoundedStringArray(arr, maxItems, maxItemLen) {
+      return arr is list &&
+        arr.size() <= maxItems &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() <= maxItemLen));
+    }
+
+    // Entity Validators
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'fullName',
+          'email',
+          'activeDomainId',
+          'weeklyStudyTargetHours',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'fullName',
+          'username',
+          'email',
+          'institution',
+          'academicBackground',
+          'graduationYear',
+          'currentYear',
+          'activeDomainId',
+          'currentSkillLevel',
+          'dailyLearningHours',
+          'weeklyStudyTargetHours',
+          'preferredLearningMethod',
+          'learningGoals',
+          'interests',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        data.fullName is string &&
+        data.fullName.size() >= 1 &&
+        data.fullName.size() <= 100 &&
+        (!('username' in data) || (
+          data.username is string &&
+          data.username.size() >= 3 &&
+          data.username.size() <= 30 &&
+          data.username.matches('^[a-zA-Z0-9_.-]+$')
+        )) &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 160 &&
+        (!('institution' in data) || (data.institution is string && data.institution.size() <= 120)) &&
+        (!('academicBackground' in data) || (data.academicBackground is string && data.academicBackground.size() <= 120)) &&
+        (!('graduationYear' in data) || (data.graduationYear is string && data.graduationYear.size() <= 20)) &&
+        (!('currentYear' in data) || (data.currentYear is string && data.currentYear.size() <= 40)) &&
+        isValidId(data.activeDomainId) &&
+        data.activeDomainId.size() <= 64 &&
+        (!('currentSkillLevel' in data) || (data.currentSkillLevel in ['Beginner', 'Intermediate', 'Advanced'])) &&
+        (!('dailyLearningHours' in data) || (data.dailyLearningHours is number && data.dailyLearningHours >= 0.5 && data.dailyLearningHours <= 16)) &&
+        data.weeklyStudyTargetHours is number &&
+        data.weeklyStudyTargetHours >= 1 &&
+        data.weeklyStudyTargetHours <= 112 &&
+        (!('preferredLearningMethod' in data) || (data.preferredLearningMethod is string && data.preferredLearningMethod.size() <= 60)) &&
+        (!('learningGoals' in data) || (data.learningGoals is string && data.learningGoals.size() <= 400)) &&
+        (!('interests' in data) || isBoundedStringArray(data.interests, 10, 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTopicProgress(data, userId, topicId) {
+      return data.keys().hasAll(['uid', 'topicId', 'domainId', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'topicId', 'domainId', 'status', 'updatedAt']) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        data.topicId is string &&
+        isValidId(data.topicId) &&
+        data.topicId == topicId &&
+        data.topicId.size() <= 64 &&
+        data.domainId is string &&
+        isValidId(data.domainId) &&
+        data.domainId.size() <= 64 &&
+        isValidLearningStatus(data.status) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProjectProgress(data, userId, projectId) {
+      return data.keys().hasAll(['uid', 'projectId', 'completedMilestoneIds', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'projectId', 'completedMilestoneIds', 'status', 'updatedAt']) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        data.projectId is string &&
+        isValidId(data.projectId) &&
+        data.projectId == projectId &&
+        data.projectId.size() <= 64 &&
+        isBoundedStringArray(data.completedMilestoneIds, 20, 64) &&
+        isValidLearningStatus(data.status) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLearningPreferences(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'bookmarkedResourceIds',
+          'completedPracticeIds',
+          'checkedPlanIds',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'bookmarkedResourceIds',
+          'completedPracticeIds',
+          'checkedPlanIds',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        isBoundedStringArray(data.bookmarkedResourceIds, 50, 64) &&
+        isBoundedStringArray(data.completedPracticeIds, 50, 64) &&
+        isBoundedStringArray(data.checkedPlanIds, 50, 64) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudyLog(data, userId) {
+      return data.keys().hasAll(['uid', 'action', 'subject', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'action', 'subject', 'status', 'createdAt']) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        data.action is string &&
+        data.action.size() >= 1 &&
+        data.action.size() <= 60 &&
+        data.subject is string &&
+        data.subject.size() >= 1 &&
+        data.subject.size() <= 140 &&
+        isValidLearningStatus(data.status) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCurriculumReview(data, domainId) {
+      return data.keys().hasAll(['domainId', 'domainTitle', 'category', 'reviewStatus', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['domainId', 'domainTitle', 'category', 'reviewStatus', 'updatedBy', 'updatedAt']) &&
+        data.domainId is string &&
+        isValidId(data.domainId) &&
+        data.domainId == domainId &&
+        data.domainId.size() <= 64 &&
+        data.domainTitle is string &&
+        data.domainTitle.size() >= 1 &&
+        data.domainTitle.size() <= 100 &&
+        data.category is string &&
+        data.category.size() >= 1 &&
+        data.category.size() <= 60 &&
+        data.reviewStatus in ['Published', 'Draft Review'] &&
+        data.updatedBy is string &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPracticeProgress(data, userId, challengeId) {
+      return data.keys().hasAll([
+          'uid',
+          'challengeId',
+          'domainId',
+          'status',
+          'estimatedMinutes',
+          'attempts',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'challengeId',
+          'domainId',
+          'status',
+          'estimatedMinutes',
+          'attempts',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        data.challengeId is string &&
+        isValidId(data.challengeId) &&
+        data.challengeId == challengeId &&
+        data.challengeId.size() <= 64 &&
+        data.domainId is string &&
+        isValidId(data.domainId) &&
+        data.domainId.size() <= 64 &&
+        isValidLearningStatus(data.status) &&
+        data.estimatedMinutes is number &&
+        data.estimatedMinutes >= 1 &&
+        data.estimatedMinutes <= 240 &&
+        data.attempts is number &&
+        data.attempts >= 1 &&
+        data.attempts <= 1000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssessmentResult(data, userId, assessmentId) {
+      return data.keys().hasAll([
+          'uid',
+          'assessmentId',
+          'domainId',
+          'status',
+          'scorePercent',
+          'correctCount',
+          'totalQuestions',
+          'durationMinutes',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'assessmentId',
+          'domainId',
+          'status',
+          'scorePercent',
+          'correctCount',
+          'totalQuestions',
+          'durationMinutes',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        data.assessmentId is string &&
+        isValidId(data.assessmentId) &&
+        data.assessmentId == assessmentId &&
+        data.assessmentId.size() <= 64 &&
+        data.domainId is string &&
+        isValidId(data.domainId) &&
+        data.domainId.size() <= 64 &&
+        isValidLearningStatus(data.status) &&
+        data.scorePercent is number &&
+        data.scorePercent >= 0 &&
+        data.scorePercent <= 100 &&
+        data.correctCount is number &&
+        data.correctCount >= 0 &&
+        data.correctCount <= 100 &&
+        data.totalQuestions is number &&
+        data.totalQuestions >= 1 &&
+        data.totalQuestions <= 100 &&
+        data.durationMinutes is number &&
+        data.durationMinutes >= 1 &&
+        data.durationMinutes <= 240 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoadmapAssignment(data, userId, domainId) {
+      return data.keys().hasAll([
+          'uid',
+          'domainId',
+          'trackTitle',
+          'skillLevel',
+          'dailyLearningHours',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'domainId',
+          'trackTitle',
+          'skillLevel',
+          'dailyLearningHours',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        data.domainId is string &&
+        isValidId(data.domainId) &&
+        data.domainId == domainId &&
+        data.domainId.size() <= 64 &&
+        data.trackTitle is string &&
+        data.trackTitle.size() >= 1 &&
+        data.trackTitle.size() <= 100 &&
+        data.skillLevel in ['Beginner', 'Intermediate', 'Advanced'] &&
+        data.dailyLearningHours is number &&
+        data.dailyLearningHours >= 0.5 &&
+        data.dailyLearningHours <= 16 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isParentUserValid(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // Collection Rules
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName',
+          'username',
+          'institution',
+          'academicBackground',
+          'graduationYear',
+          'currentYear',
+          'activeDomainId',
+          'currentSkillLevel',
+          'dailyLearningHours',
+          'weeklyStudyTargetHours',
+          'preferredLearningMethod',
+          'learningGoals',
+          'interests',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /topicProgress/{topicId} {
+        allow get: if isValidId(userId) && isValidId(topicId) && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && existing().uid == request.auth.uid) || isAdmin();
+        allow create: if isValidId(userId) &&
+          isValidId(topicId) &&
+          isOwner(userId) &&
+          isValidTopicProgress(incoming(), userId, topicId) &&
+          incoming().updatedAt == request.time &&
+          isParentUserValid(userId);
+        allow update: if isValidId(userId) &&
+          isValidId(topicId) &&
+          isValidTopicProgress(incoming(), userId, topicId) && (
+            isAdmin() || (
+              isOwner(userId) &&
+              incoming().uid == existing().uid &&
+              incoming().topicId == existing().topicId &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'domainId', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(topicId) && isOwner(userId);
+      }
+
+      match /projectProgress/{projectId} {
+        allow get: if isValidId(userId) && isValidId(projectId) && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && existing().uid == request.auth.uid) || isAdmin();
+        allow create: if isValidId(userId) &&
+          isValidId(projectId) &&
+          isOwner(userId) &&
+          isValidProjectProgress(incoming(), userId, projectId) &&
+          incoming().updatedAt == request.time &&
+          isParentUserValid(userId);
+        allow update: if isValidId(userId) &&
+          isValidId(projectId) &&
+          isValidProjectProgress(incoming(), userId, projectId) && (
+            isAdmin() || (
+              isOwner(userId) &&
+              incoming().uid == existing().uid &&
+              incoming().projectId == existing().projectId &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['completedMilestoneIds', 'status', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(projectId) && isOwner(userId);
+      }
+
+      match /learningPreferences/{prefId} {
+        allow get: if isValidId(userId) && isValidId(prefId) && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && existing().uid == request.auth.uid) || isAdmin();
+        allow create: if isValidId(userId) &&
+          isValidId(prefId) &&
+          isOwner(userId) &&
+          isValidLearningPreferences(incoming(), userId) &&
+          incoming().updatedAt == request.time &&
+          isParentUserValid(userId);
+        allow update: if isValidId(userId) &&
+          isValidId(prefId) &&
+          isValidLearningPreferences(incoming(), userId) && (
+            isAdmin() || (
+              isOwner(userId) &&
+              incoming().uid == existing().uid &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'bookmarkedResourceIds',
+                'completedPracticeIds',
+                'checkedPlanIds',
+                'updatedAt'
+              ])
+            )
+          );
+        allow delete: if false;
+      }
+
+      match /studyLogs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && existing().uid == request.auth.uid) || isAdmin();
+        allow create: if isValidId(userId) &&
+          isValidId(logId) &&
+          isOwner(userId) &&
+          isValidStudyLog(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          isParentUserValid(userId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(logId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /practiceProgress/{challengeId} {
+        allow get: if isValidId(userId) && isValidId(challengeId) && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && existing().uid == request.auth.uid) || isAdmin();
+        allow create: if isValidId(userId) &&
+          isValidId(challengeId) &&
+          isOwner(userId) &&
+          isValidPracticeProgress(incoming(), userId, challengeId) &&
+          incoming().updatedAt == request.time &&
+          isParentUserValid(userId);
+        allow update: if isValidId(userId) &&
+          isValidId(challengeId) &&
+          isValidPracticeProgress(incoming(), userId, challengeId) && (
+            isAdmin() || (
+              isOwner(userId) &&
+              incoming().uid == existing().uid &&
+              incoming().challengeId == existing().challengeId &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'domainId',
+                'estimatedMinutes',
+                'attempts',
+                'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(challengeId) && isOwner(userId);
+      }
+
+      match /assessmentResults/{assessmentId} {
+        allow get: if isValidId(userId) && isValidId(assessmentId) && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && existing().uid == request.auth.uid) || isAdmin();
+        allow create: if isValidId(userId) &&
+          isValidId(assessmentId) &&
+          isOwner(userId) &&
+          isValidAssessmentResult(incoming(), userId, assessmentId) &&
+          incoming().updatedAt == request.time &&
+          isParentUserValid(userId);
+        allow update: if isValidId(userId) &&
+          isValidId(assessmentId) &&
+          isValidAssessmentResult(incoming(), userId, assessmentId) && (
+            isAdmin() || (
+              isOwner(userId) &&
+              incoming().uid == existing().uid &&
+              incoming().assessmentId == existing().assessmentId &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status',
+                'domainId',
+                'scorePercent',
+                'correctCount',
+                'totalQuestions',
+                'durationMinutes',
+                'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(assessmentId) && isOwner(userId);
+      }
+
+      match /roadmapAssignments/{domainId} {
+        allow get: if isValidId(userId) && isValidId(domainId) && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && existing().uid == request.auth.uid) || isAdmin();
+        allow create: if isValidId(userId) &&
+          isValidId(domainId) &&
+          isOwner(userId) &&
+          isValidRoadmapAssignment(incoming(), userId, domainId) &&
+          incoming().updatedAt == request.time &&
+          isParentUserValid(userId);
+        allow update: if isValidId(userId) &&
+          isValidId(domainId) &&
+          isValidRoadmapAssignment(incoming(), userId, domainId) && (
+            isAdmin() || (
+              isOwner(userId) &&
+              incoming().uid == existing().uid &&
+              incoming().domainId == existing().domainId &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'trackTitle',
+                'skillLevel',
+                'dailyLearningHours',
+                'updatedAt'
+              ])
+            )
+          );
+        allow delete: if false;
+      }
+    }
+
+    match /curriculumReviews/{domainId} {
+      allow get: if isValidId(domainId) && (isAdmin() || (isSignedIn() && existing().reviewStatus == 'Published'));
+      allow list: if isAdmin() || (isSignedIn() && existing().reviewStatus == 'Published');
+      allow create, update: if isValidId(domainId) &&
+        isAdmin() &&
+        isValidCurriculumReview(incoming(), domainId) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(domainId) && isAdmin();
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminUid) && isBootstrappedAdmin();
+    }
+
+    // Connection test probe path
+    match /test/connection {
+      allow get: if true;
+    }
+  }
+}

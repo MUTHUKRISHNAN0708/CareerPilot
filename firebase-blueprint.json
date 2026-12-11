@@ -1,0 +1,434 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Student profile and active learning track preferences stored under users/{userId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-zA-Z0-9_.-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "institution": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "academicBackground": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "graduationYear": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "currentYear": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "activeDomainId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "currentSkillLevel": {
+          "type": "string",
+          "enum": ["Beginner", "Intermediate", "Advanced"]
+        },
+        "dailyLearningHours": {
+          "type": "number"
+        },
+        "weeklyStudyTargetHours": {
+          "type": "number"
+        },
+        "preferredLearningMethod": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "learningGoals": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "interests": {
+          "type": "array",
+          "description": "Bounded up to 10 interest labels."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "email",
+        "activeDomainId",
+        "weeklyStudyTargetHours",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TopicProgress": {
+      "title": "TopicProgress",
+      "description": "Student progress for a single roadmap topic under users/{userId}/topicProgress/{topicId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "topicId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "domainId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["not_started", "pending", "in_progress", "completed"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "topicId", "domainId", "status", "updatedAt"]
+    },
+    "ProjectProgress": {
+      "title": "ProjectProgress",
+      "description": "Student milestone checklist state for a guided project under users/{userId}/projectProgress/{projectId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "completedMilestoneIds": {
+          "type": "array",
+          "description": "Bounded up to 20 milestone IDs."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["not_started", "pending", "in_progress", "completed"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "projectId", "completedMilestoneIds", "status", "updatedAt"]
+    },
+    "LearningPreferences": {
+      "title": "LearningPreferences",
+      "description": "Student saved bookmarks, completed drills, and daily checklist items under users/{userId}/learningPreferences/{prefId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bookmarkedResourceIds": {
+          "type": "array"
+        },
+        "completedPracticeIds": {
+          "type": "array"
+        },
+        "checkedPlanIds": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "bookmarkedResourceIds",
+        "completedPracticeIds",
+        "checkedPlanIds",
+        "updatedAt"
+      ]
+    },
+    "StudyLog": {
+      "title": "StudyLog",
+      "description": "Recent learning activity entries under users/{userId}/studyLogs/{logId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "status": {
+          "type": "string",
+          "enum": ["not_started", "pending", "in_progress", "completed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "action", "subject", "status", "createdAt"]
+    },
+    "CurriculumReviewStatus": {
+      "title": "CurriculumReviewStatus",
+      "description": "Admin-managed publication status for curriculum domains under curriculumReviews/{domainId}.",
+      "type": "object",
+      "properties": {
+        "domainId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "domainTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "reviewStatus": {
+          "type": "string",
+          "enum": ["Published", "Draft Review"]
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["domainId", "domainTitle", "category", "reviewStatus", "updatedBy", "updatedAt"]
+    },
+    "PracticeProgress": {
+      "title": "PracticeProgress",
+      "description": "Student practice exercise completion under users/{userId}/practiceProgress/{challengeId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challengeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "domainId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["not_started", "pending", "in_progress", "completed"]
+        },
+        "estimatedMinutes": {
+          "type": "number"
+        },
+        "attempts": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "challengeId", "domainId", "status", "estimatedMinutes", "attempts", "updatedAt"]
+    },
+    "AssessmentResult": {
+      "title": "AssessmentResult",
+      "description": "Student assessment score and completion under users/{userId}/assessmentResults/{assessmentId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assessmentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "domainId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["not_started", "pending", "in_progress", "completed"]
+        },
+        "scorePercent": {
+          "type": "number"
+        },
+        "correctCount": {
+          "type": "number"
+        },
+        "totalQuestions": {
+          "type": "number"
+        },
+        "durationMinutes": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "assessmentId",
+        "domainId",
+        "status",
+        "scorePercent",
+        "correctCount",
+        "totalQuestions",
+        "durationMinutes",
+        "updatedAt"
+      ]
+    },
+    "RoadmapAssignment": {
+      "title": "RoadmapAssignment",
+      "description": "Active student learning track assignment under users/{userId}/roadmapAssignments/{domainId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "domainId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trackTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "skillLevel": {
+          "type": "string",
+          "enum": ["Beginner", "Intermediate", "Advanced"]
+        },
+        "dailyLearningHours": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "domainId", "trackTitle", "skillLevel", "dailyLearningHours", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private student profile and learning preferences owned strictly by userId."
+    },
+    "/users/{userId}/topicProgress/{topicId}": {
+      "schema": { "$ref": "#/entities/TopicProgress" },
+      "description": "Per-topic roadmap completion status owned by userId."
+    },
+    "/users/{userId}/projectProgress/{projectId}": {
+      "schema": { "$ref": "#/entities/ProjectProgress" },
+      "description": "Per-project milestone progress owned by userId."
+    },
+    "/users/{userId}/learningPreferences/{prefId}": {
+      "schema": { "$ref": "#/entities/LearningPreferences" },
+      "description": "Bookmarked resources, completed practice drills, and daily plan checkmarks owned by userId."
+    },
+    "/users/{userId}/studyLogs/{logId}": {
+      "schema": { "$ref": "#/entities/StudyLog" },
+      "description": "Chronological student learning activity feed owned by userId."
+    },
+    "/users/{userId}/practiceProgress/{challengeId}": {
+      "schema": { "$ref": "#/entities/PracticeProgress" },
+      "description": "Completed practice exercise records owned strictly by userId."
+    },
+    "/users/{userId}/assessmentResults/{assessmentId}": {
+      "schema": { "$ref": "#/entities/AssessmentResult" },
+      "description": "Completed assessment scores and status records owned strictly by userId."
+    },
+    "/users/{userId}/roadmapAssignments/{domainId}": {
+      "schema": { "$ref": "#/entities/RoadmapAssignment" },
+      "description": "Student roadmap track assignment metadata owned strictly by userId."
+    },
+    "/curriculumReviews/{domainId}": {
+      "schema": { "$ref": "#/entities/CurriculumReviewStatus" },
+      "description": "Admin-curated domain publication status records."
+    }
+  }
+}
