@@ -36,6 +36,7 @@ function createFirestoreInstance(firebaseApp: FirebaseApp): Firestore {
     return initializeFirestore(
       firebaseApp,
       {
+        experimentalAutoDetectLongPolling: true,
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -172,7 +173,6 @@ export function isTransientOfflineError(error: unknown): boolean {
     normalizedCode === 'unavailable' ||
     normalizedCode === 'firestore/unavailable' ||
     normalizedCode === 'deadline-exceeded' ||
-    normalizedCode === 'aborted' ||
     normalizedCode === 'auth/network-request-failed'
   ) {
     return true;
@@ -182,8 +182,6 @@ export function isTransientOfflineError(error: unknown): boolean {
     lower.includes('client is offline') ||
     lower.includes('failed to get document because the client is offline') ||
     lower.includes('network-request-failed') ||
-    lower.includes('network error') ||
-    lower.includes('offline') ||
     lower.includes('could not reach cloud firestore backend')
   );
 }
@@ -342,13 +340,25 @@ export function handleFirestoreError(
 }
 
 let inFlightEnableNetwork: Promise<void> | null = null;
+let firestoreNetworkNeedsReconnect = false;
 
-export async function ensureFirestoreOnline(): Promise<void> {
+export function markFirestoreNetworkNeedsReconnect(): void {
+  firestoreNetworkNeedsReconnect = true;
+}
+
+export async function ensureFirestoreOnline(forceReconnect = false): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    firestoreNetworkNeedsReconnect = true;
+    return;
+  }
+  if (!forceReconnect && !firestoreNetworkNeedsReconnect) {
     return;
   }
   if (!inFlightEnableNetwork) {
     inFlightEnableNetwork = enableNetwork(db)
+      .then(() => {
+        firestoreNetworkNeedsReconnect = false;
+      })
       .catch(() => {
         // Ignore transient reconnect failures here; callers handle read/write errors
       })

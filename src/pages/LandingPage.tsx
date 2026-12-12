@@ -24,7 +24,7 @@ export function LandingPage() {
     <div className="min-h-screen bg-[#F8FAFC] text-[#1E293B] flex flex-col">
       {/* Top Navigation Bar — 3-Zone Contract */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 md:gap-8">
           <BrandLogo onClick={() => navigate('/')} />
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
@@ -62,8 +62,20 @@ export function LandingPage() {
             </button>
           </nav>
 
-          <div className="flex items-center shrink-0">
-            <Button variant="primary" size="md" onClick={() => navigate('/register')}>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('/login')}
+              className="md:hidden min-h-[40px] px-2.5 py-2 text-sm font-medium text-slate-600 hover:text-[#172554] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              Sign In
+            </button>
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => navigate('/register')}
+              className="px-3.5 sm:px-4"
+            >
               Get Started
             </Button>
           </div>

@@ -21,7 +21,6 @@ import { useAppState } from '../../context/AppStateContext';
 import { AppRoute } from '../../types/careerpilot';
 import { BrandLogo } from '../ui/BrandLogo';
 import { ErrorState, LoadingSkeleton } from '../ui/StateDisplay';
-import { VisualAsset } from '../ui/VisualAsset';
 
 interface NavItem {
   label: string;
@@ -188,11 +187,14 @@ export function StudentLayout({
               }}
               title={isCollapsed ? 'Logout' : undefined}
               aria-label="Logout"
-              className={`w-full flex items-center rounded-lg text-sm font-medium text-slate-600 hover:text-[#172554] hover:bg-slate-100/80 transition-colors duration-150 whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+              className={`group w-full flex items-center rounded-lg text-sm font-medium text-slate-600 hover:bg-red-600 hover:text-white transition-colors duration-200 whitespace-nowrap cursor-pointer disabled:opacity-50 ${
                 isCollapsed ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2.5'
               }`}
             >
-              <LogOut className="w-4 h-4 shrink-0 text-slate-500" aria-hidden="true" />
+              <LogOut
+                className="w-4 h-4 shrink-0 text-slate-500 group-hover:text-white transition-colors duration-200"
+                aria-hidden="true"
+              />
               {!isCollapsed && (
                 <span>{authLoading ? 'Logging out...' : 'Logout'}</span>
               )}
@@ -214,48 +216,41 @@ export function StudentLayout({
         </nav>
 
         {/* Bottom Footer: Admin Workspace (admins only) + Compact Profile Summary */}
-        <div className="p-2.5 border-t border-slate-200 space-y-2 shrink-0">
-          {isAuthenticated && isAdminUser && (
-            <button
-              type="button"
-              onClick={() => handleNav('/admin')}
-              title={isCollapsed ? 'Admin Workspace' : undefined}
-              aria-label="Admin Workspace"
-              className={`w-full flex items-center rounded-lg text-xs font-medium text-slate-600 hover:text-[#172554] hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer ${
-                isCollapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2'
-              }`}
-            >
-              <ShieldCheck className="w-4 h-4 text-[#4F46E5] shrink-0" aria-hidden="true" />
-              {!isCollapsed && <span>Admin Workspace</span>}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => handleNav('/profile')}
-            title={isCollapsed ? profile.fullName : undefined}
-            className={`w-full flex items-center rounded-lg bg-slate-50/80 hover:bg-slate-100/80 transition-colors cursor-pointer ${
-              isCollapsed ? 'justify-center p-2' : 'gap-2.5 p-2 text-left'
-            }`}
-          >
-            <VisualAsset
-              src={profile.avatarUrl}
-              alt={`${profile.fullName} avatar`}
-              fallbackTitle={profile.fullName}
-              className="w-8 h-8 rounded-full shrink-0"
-            />
-            {!isCollapsed && (
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-[#172554] truncate">
-                  {isAuthenticated ? profile.fullName : 'Guest Preview'}
-                </p>
-                <p className="text-[11px] text-slate-500 truncate">
-                  {profile.currentSkillLevel} Level
-                </p>
-              </div>
+        {(!isCollapsed || (isAuthenticated && isAdminUser)) && (
+          <div className="p-2.5 border-t border-slate-200 space-y-2 shrink-0">
+            {isAuthenticated && isAdminUser && (
+              <button
+                type="button"
+                onClick={() => handleNav('/admin')}
+                title={isCollapsed ? 'Admin Workspace' : undefined}
+                aria-label="Admin Workspace"
+                className={`w-full flex items-center rounded-lg text-xs font-medium text-slate-600 hover:text-[#172554] hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer ${
+                  isCollapsed ? 'justify-center px-2 py-2' : 'gap-2.5 px-3 py-2'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4 text-[#4F46E5] shrink-0" aria-hidden="true" />
+                {!isCollapsed && <span>Admin Workspace</span>}
+              </button>
             )}
-          </button>
-        </div>
+
+            {!isCollapsed && (
+              <button
+                type="button"
+                onClick={() => handleNav('/profile')}
+                className="w-full flex items-center rounded-lg bg-slate-50/80 hover:bg-slate-100/80 transition-colors cursor-pointer px-3 py-2 text-left"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#172554] truncate">
+                    {isAuthenticated ? profile.fullName : 'Guest Preview'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {profile.currentSkillLevel} Level
+                  </p>
+                </div>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   };

@@ -30,17 +30,28 @@ import {
   ensureFirestoreOnline,
   handleFirestoreError,
   isTransientOfflineError,
+  markFirestoreNetworkNeedsReconnect,
   OperationType,
 } from '../firebase';
 import { SAMPLE_CAREER_DOMAINS } from '../data/sampleData';
 import {
   AdminDomainSummary,
+  AssessmentAttemptHistoryEntry,
   AssessmentAttemptRecord,
   LearningActivity,
   LearningStatus,
+  PracticeProgressRecord,
   SkillLevel,
   StudentProfile,
+  TopicAssessmentSubmissionResult,
+  TopicProgressRecord,
 } from '../types/careerpilot';
+import {
+  buildAttemptHistoryDocId,
+  getTopicAssessmentId,
+  parseAttemptHistoryDocId,
+  TOPIC_ASSESSMENT_PASS_PERCENT,
+} from './assessmentEngine';
 import { normalizeDomainId } from '../utils/learningPlan';
 
 function sanitizeString(value: string, maxLen: number): string {
@@ -103,11 +114,15 @@ export interface FullRegistrationPayload {
 export interface PersistedUserState {
   profile: StudentProfile;
   syncedFromServer: boolean;
+  offlineDetected: boolean;
   topicStatuses: Record<string, LearningStatus>;
+  topicProgressMap: Record<string, TopicProgressRecord>;
   projectMilestones: Record<string, { completedMilestoneIds: string[]; status: LearningStatus }>;
   bookmarkedResourceIds: string[];
   completedPracticeIds: string[];
+  practiceProgressMap: Record<string, PracticeProgressRecord>;
   assessmentResults: Record<string, AssessmentAttemptRecord>;
+  assessmentAttemptHistory: Record<string, AssessmentAttemptHistoryEntry[]>;
   checkedPlanIds: string[];
   recentActivities: LearningActivity[];
 }
@@ -278,12 +293,16 @@ function isBrowserOffline(): boolean {
 async function readUserDocResilient(
   userRef: DocumentReference<DocumentData>,
   userPath: string
-): Promise<{ snap: DocumentSnapshot<DocumentData>; fromCache: boolean }> {
+): Promise<{
+  snap: DocumentSnapshot<DocumentData>;
+  fromCache: boolean;
+  offlineFallback: boolean;
+}> {
   if (isBrowserOffline()) {
     try {
       const cachedSnap = await getDocFromCache(userRef);
       if (cachedSnap.exists()) {
-        return { snap: cachedSnap, fromCache: true };
+        return { snap: cachedSnap, fromCache: true, offlineFallback: true };
       }
     } catch {
       // Cache miss while offline
@@ -296,48 +315,57 @@ async function readUserDocResilient(
   }
 
   let lastOfflineError: unknown = null;
+  let cachedCandidate: DocumentSnapshot<DocumentData> | null = null;
   const retryDelaysMs = [450, 900];
 
   for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
     try {
       const snap = await getDoc(userRef);
-      if (snap.exists()) {
-        return { snap, fromCache: snap.metadata.fromCache };
+      if (snap.exists() && !snap.metadata.fromCache) {
+        return { snap, fromCache: false, offlineFallback: false };
       }
 
-      // Guard against overwriting an existing server profile when persistent cache misses offline
+      if (snap.exists()) {
+        cachedCandidate = snap;
+      }
+
+      // If getDoc returned from local cache (exists or cache miss), verify with server once online
       if (snap.metadata.fromCache) {
         if (isBrowserOffline()) {
           lastOfflineError = new Error('Failed to get document because the client is offline.');
           break;
         }
-        await ensureFirestoreOnline();
         const serverSnap = await getDocFromServer(userRef);
-        return { snap: serverSnap, fromCache: false };
+        return { snap: serverSnap, fromCache: false, offlineFallback: false };
       }
 
-      return { snap, fromCache: false };
+      return { snap, fromCache: false, offlineFallback: false };
     } catch (error) {
       if (!isTransientOfflineError(error)) {
         handleFirestoreError(error, OperationType.GET, userPath);
       }
       lastOfflineError = error;
+      markFirestoreNetworkNeedsReconnect();
 
       if (isBrowserOffline()) {
         break;
       }
 
       if (attempt < retryDelaysMs.length) {
-        await ensureFirestoreOnline();
+        await ensureFirestoreOnline(true);
         await sleep(retryDelaysMs[attempt]);
       }
     }
   }
 
+  if (cachedCandidate && cachedCandidate.exists()) {
+    return { snap: cachedCandidate, fromCache: true, offlineFallback: true };
+  }
+
   try {
     const cachedSnap = await getDocFromCache(userRef);
     if (cachedSnap.exists()) {
-      return { snap: cachedSnap, fromCache: true };
+      return { snap: cachedSnap, fromCache: true, offlineFallback: true };
     }
   } catch {
     // No cached profile document available
@@ -356,7 +384,7 @@ export async function fetchOrCreateUserProfile(
     academicBackground?: string;
     activeDomainId?: string;
   }
-): Promise<{ profile: StudentProfile; syncedFromServer: boolean }> {
+): Promise<{ profile: StudentProfile; syncedFromServer: boolean; offlineDetected: boolean }> {
   const userPath = `users/${user.uid}`;
   assertActiveAuthSession(user.uid, OperationType.GET, userPath);
 
@@ -374,6 +402,7 @@ export async function fetchOrCreateUserProfile(
         return {
           profile: mapDocToProfile(user, cachedSnap.data() as Record<string, unknown>),
           syncedFromServer: false,
+          offlineDetected: true,
         };
       }
     } catch {
@@ -384,12 +413,13 @@ export async function fetchOrCreateUserProfile(
 
   assertActiveAuthSession(user.uid, OperationType.GET, userPath);
 
-  const { snap, fromCache } = await readUserDocResilient(userRef, userPath);
+  const { snap, fromCache, offlineFallback } = await readUserDocResilient(userRef, userPath);
 
   if (snap.exists()) {
     return {
       profile: mapDocToProfile(user, snap.data() as Record<string, unknown>),
-      syncedFromServer: !fromCache,
+      syncedFromServer: !fromCache && !offlineFallback,
+      offlineDetected: offlineFallback || isBrowserOffline(),
     };
   }
 
@@ -411,6 +441,7 @@ export async function fetchOrCreateUserProfile(
   return {
     profile: createdProfile,
     syncedFromServer: true,
+    offlineDetected: false,
   };
 }
 
@@ -509,11 +540,20 @@ export async function updateUserProfileDoc(
   }
 }
 
+function extractTimestampMillis(ts: unknown): number | undefined {
+  if (ts instanceof Timestamp) {
+    return ts.toMillis();
+  }
+  return undefined;
+}
+
 function formatLogTime(ts: unknown): string {
   if (ts instanceof Timestamp) {
     return ts.toDate().toLocaleDateString(undefined, {
       month: 'short',
       day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
     });
   }
   return 'Just now';
@@ -523,20 +563,41 @@ async function readQueryWithOfflineFallback(
   q: Query<DocumentData>,
   path: string,
   allowOfflineEmpty: boolean
-): Promise<{ snap: QuerySnapshot<DocumentData> | null; fromCache: boolean }> {
+): Promise<{
+  snap: QuerySnapshot<DocumentData> | null;
+  fromCache: boolean;
+  offlineFallback: boolean;
+}> {
+  if (isBrowserOffline()) {
+    try {
+      const cachedSnap = await getDocsFromCache(q);
+      return { snap: cachedSnap, fromCache: true, offlineFallback: true };
+    } catch {
+      if (allowOfflineEmpty) {
+        return { snap: null, fromCache: true, offlineFallback: true };
+      }
+      handleFirestoreError(
+        new Error('Failed to get document because the client is offline.'),
+        OperationType.LIST,
+        path
+      );
+    }
+  }
+
   try {
     const snap = await getDocs(q);
-    return { snap, fromCache: snap.metadata.fromCache };
+    return { snap, fromCache: snap.metadata.fromCache, offlineFallback: false };
   } catch (error) {
     if (!isTransientOfflineError(error)) {
       handleFirestoreError(error, OperationType.LIST, path);
     }
+    markFirestoreNetworkNeedsReconnect();
     try {
       const cachedSnap = await getDocsFromCache(q);
-      return { snap: cachedSnap, fromCache: true };
+      return { snap: cachedSnap, fromCache: true, offlineFallback: true };
     } catch {
       if (allowOfflineEmpty) {
-        return { snap: null, fromCache: true };
+        return { snap: null, fromCache: true, offlineFallback: true };
       }
       handleFirestoreError(error, OperationType.LIST, path);
     }
@@ -547,14 +608,19 @@ export async function fetchUserLearningState(
   user: User,
   registrationDefaults?: { academicBackground?: string; activeDomainId?: string }
 ): Promise<PersistedUserState> {
-  const { profile, syncedFromServer: profileSyncedFromServer } =
-    await fetchOrCreateUserProfile(user, registrationDefaults);
+  const {
+    profile,
+    syncedFromServer: profileSyncedFromServer,
+    offlineDetected: profileOfflineDetected,
+  } = await fetchOrCreateUserProfile(user, registrationDefaults);
   assertActiveAuthSession(user.uid, OperationType.GET, `users/${user.uid}`);
 
   let syncedFromServer = profileSyncedFromServer;
+  let offlineDetected = profileOfflineDetected || isBrowserOffline();
   const allowOfflineFallback = !profileSyncedFromServer || isBrowserOffline();
 
   const topicStatuses: Record<string, LearningStatus> = {};
+  const topicProgressMap: Record<string, TopicProgressRecord> = {};
   const topicPath = `users/${user.uid}/topicProgress`;
   const topicResult = await readQueryWithOfflineFallback(
     query(
@@ -566,10 +632,22 @@ export async function fetchUserLearningState(
     allowOfflineFallback
   );
   if (topicResult.fromCache) syncedFromServer = false;
+  if (topicResult.offlineFallback) offlineDetected = true;
   topicResult.snap?.forEach((docSnap) => {
     const d = docSnap.data();
     if (d.topicId && d.status) {
-      topicStatuses[String(d.topicId)] = d.status as LearningStatus;
+      const topicId = String(d.topicId);
+      const status = d.status as LearningStatus;
+      const domainId = d.domainId
+        ? normalizeDomainId(String(d.domainId))
+        : profile.activeDomainId;
+      topicStatuses[topicId] = status;
+      topicProgressMap[topicId] = {
+        topicId,
+        domainId,
+        status,
+        updatedAtMs: extractTimestampMillis(d.updatedAt),
+      };
     }
   });
 
@@ -588,6 +666,7 @@ export async function fetchUserLearningState(
     allowOfflineFallback
   );
   if (projResult.fromCache) syncedFromServer = false;
+  if (projResult.offlineFallback) offlineDetected = true;
   projResult.snap?.forEach((docSnap) => {
     const d = docSnap.data();
     if (d.projectId) {
@@ -624,7 +703,9 @@ export async function fetchUserLearningState(
     if (!isTransientOfflineError(error)) {
       handleFirestoreError(error, OperationType.GET, prefsPath);
     }
+    markFirestoreNetworkNeedsReconnect();
     syncedFromServer = false;
+    offlineDetected = true;
     try {
       const cachedPref = await getDocFromCache(prefsRef);
       if (cachedPref.exists()) {
@@ -643,50 +724,118 @@ export async function fetchUserLearningState(
   }
 
   const practiceIdSet = new Set<string>(completedPracticeIds);
+  const practiceProgressMap: Record<string, PracticeProgressRecord> = {};
   const practicePath = `users/${user.uid}/practiceProgress`;
   const practiceResult = await readQueryWithOfflineFallback(
     query(
       collection(db, 'users', user.uid, 'practiceProgress'),
       where('uid', '==', user.uid),
-      limit(50)
+      limit(500)
     ),
     practicePath,
     allowOfflineFallback
   );
   if (practiceResult.fromCache) syncedFromServer = false;
+  if (practiceResult.offlineFallback) offlineDetected = true;
   practiceResult.snap?.forEach((docSnap) => {
     const d = docSnap.data();
-    if (d.status === 'completed' && d.challengeId) {
-      practiceIdSet.add(String(d.challengeId));
+    const challengeId = d.challengeId ? String(d.challengeId) : docSnap.id;
+    const domainId = d.domainId
+      ? normalizeDomainId(String(d.domainId))
+      : profile.activeDomainId;
+    const status = (d.status as LearningStatus) ?? 'not_started';
+    const estimatedMinutes =
+      typeof d.estimatedMinutes === 'number' && Number.isFinite(d.estimatedMinutes)
+        ? Math.min(240, Math.max(1, Math.round(d.estimatedMinutes)))
+        : 10;
+    const attempts =
+      typeof d.attempts === 'number' && Number.isFinite(d.attempts)
+        ? Math.min(1000, Math.max(1, Math.round(d.attempts)))
+        : 1;
+
+    practiceProgressMap[challengeId] = {
+      challengeId,
+      domainId,
+      status,
+      estimatedMinutes,
+      attempts,
+      updatedAtMs: extractTimestampMillis(d.updatedAt),
+    };
+
+    if (status === 'completed' && challengeId) {
+      practiceIdSet.add(challengeId);
     }
   });
 
   const assessmentResults: Record<string, AssessmentAttemptRecord> = {};
+  const assessmentAttemptHistory: Record<string, AssessmentAttemptHistoryEntry[]> = {};
   const assessmentPath = `users/${user.uid}/assessmentResults`;
   const assessmentResult = await readQueryWithOfflineFallback(
     query(
       collection(db, 'users', user.uid, 'assessmentResults'),
       where('uid', '==', user.uid),
-      limit(50)
+      limit(500)
     ),
     assessmentPath,
     allowOfflineFallback
   );
   if (assessmentResult.fromCache) syncedFromServer = false;
+  if (assessmentResult.offlineFallback) offlineDetected = true;
   assessmentResult.snap?.forEach((docSnap) => {
     const d = docSnap.data();
     if (d.assessmentId) {
       const id = String(d.assessmentId);
-      assessmentResults[id] = {
-        assessmentId: id,
-        domainId: String(d.domainId ?? profile.activeDomainId),
-        status: (d.status as LearningStatus) ?? 'completed',
-        scorePercent: typeof d.scorePercent === 'number' ? d.scorePercent : 0,
-        correctCount: typeof d.correctCount === 'number' ? d.correctCount : 0,
-        totalQuestions: typeof d.totalQuestions === 'number' ? d.totalQuestions : 1,
-        durationMinutes: typeof d.durationMinutes === 'number' ? d.durationMinutes : 15,
-      };
+      const parsedAttempt = parseAttemptHistoryDocId(id);
+      const domainId = String(d.domainId ?? profile.activeDomainId);
+      const scorePercent = typeof d.scorePercent === 'number' ? d.scorePercent : 0;
+      const correctCount = typeof d.correctCount === 'number' ? d.correctCount : 0;
+      const totalQuestions = typeof d.totalQuestions === 'number' ? d.totalQuestions : 1;
+      const durationMinutes = typeof d.durationMinutes === 'number' ? d.durationMinutes : 10;
+      const status = (d.status as LearningStatus) ?? 'completed';
+
+      if (parsedAttempt) {
+        const updatedAtMs =
+          d.updatedAt instanceof Timestamp
+            ? d.updatedAt.toMillis()
+            : parsedAttempt.attemptedAtMs;
+        const attemptedAtLabel = new Date(updatedAtMs).toLocaleDateString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        const list = assessmentAttemptHistory[parsedAttempt.topicId] ?? [];
+        list.push({
+          attemptDocId: id,
+          topicId: parsedAttempt.topicId,
+          domainId,
+          status,
+          passed: scorePercent >= TOPIC_ASSESSMENT_PASS_PERCENT || status === 'completed',
+          scorePercent,
+          correctCount,
+          totalQuestions,
+          durationMinutes,
+          attemptedAtMs: updatedAtMs,
+          attemptedAtLabel,
+        });
+        assessmentAttemptHistory[parsedAttempt.topicId] = list;
+      } else {
+        assessmentResults[id] = {
+          assessmentId: id,
+          domainId,
+          status,
+          scorePercent,
+          correctCount,
+          totalQuestions,
+          durationMinutes,
+          updatedAtMs: extractTimestampMillis(d.updatedAt),
+        };
+      }
     }
+  });
+
+  Object.keys(assessmentAttemptHistory).forEach((topicId) => {
+    assessmentAttemptHistory[topicId].sort((a, b) => b.attemptedAtMs - a.attemptedAtMs);
   });
 
   const recentActivities: LearningActivity[] = [];
@@ -702,6 +851,7 @@ export async function fetchUserLearningState(
     allowOfflineFallback
   );
   if (logsResult.fromCache) syncedFromServer = false;
+  if (logsResult.offlineFallback) offlineDetected = true;
   logsResult.snap?.forEach((docSnap) => {
     const d = docSnap.data();
     recentActivities.push({
@@ -710,17 +860,22 @@ export async function fetchUserLearningState(
       subject: String(d.subject ?? ''),
       timeLabel: formatLogTime(d.createdAt),
       status: (d.status as LearningStatus) ?? 'in_progress',
+      createdAtMs: extractTimestampMillis(d.createdAt),
     });
   });
 
   return {
     profile,
-    syncedFromServer,
+    syncedFromServer: syncedFromServer && !offlineDetected,
+    offlineDetected,
     topicStatuses,
+    topicProgressMap,
     projectMilestones,
     bookmarkedResourceIds,
     completedPracticeIds: Array.from(practiceIdSet),
+    practiceProgressMap,
     assessmentResults,
+    assessmentAttemptHistory,
     checkedPlanIds,
     recentActivities,
   };
@@ -782,6 +937,47 @@ export async function savePracticeProgress(
   await appendStudyLog(uid, 'Completed practice exercise', challengeTitle, 'completed');
 }
 
+export async function saveTopicPracticeProgress(
+  uid: string,
+  params: {
+    exerciseId: string;
+    domainId: string;
+    status: 'not_started' | 'in_progress' | 'completed';
+    estimatedMinutes: number;
+    attempts: number;
+    exerciseTitle: string;
+  }
+): Promise<void> {
+  const safeChallengeId = sanitizeId(params.exerciseId, 'practice');
+  const safeDomainId = sanitizeId(normalizeDomainId(params.domainId), 'full-stack-web');
+  const path = `users/${uid}/practiceProgress/${safeChallengeId}`;
+  assertActiveAuthSession(uid, OperationType.WRITE, path);
+
+  const safeMinutes = Math.min(240, Math.max(1, Math.round(params.estimatedMinutes)));
+  const safeAttempts = Math.min(1000, Math.max(1, Math.round(params.attempts)));
+  try {
+    await setDoc(doc(db, 'users', uid, 'practiceProgress', safeChallengeId), {
+      uid,
+      challengeId: safeChallengeId,
+      domainId: safeDomainId,
+      status: params.status,
+      estimatedMinutes: safeMinutes,
+      attempts: safeAttempts,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+
+  if (params.status === 'completed' || params.status === 'in_progress') {
+    const actionLabel =
+      params.status === 'completed'
+        ? 'Completed practice exercise'
+        : 'Saved practice progress';
+    await appendStudyLog(uid, actionLabel, params.exerciseTitle, params.status);
+  }
+}
+
 export async function saveAssessmentResult(
   uid: string,
   record: AssessmentAttemptRecord,
@@ -819,6 +1015,66 @@ export async function saveAssessmentResult(
     assessmentTitle,
     record.status
   );
+}
+
+export async function saveTopicAssessmentAttempt(
+  uid: string,
+  result: TopicAssessmentSubmissionResult,
+  attemptTimestampMs = Date.now()
+): Promise<string> {
+  const safeTopicId = sanitizeId(result.topicId, 'topic');
+  const safeDomainId = sanitizeId(normalizeDomainId(result.domainId), 'full-stack-web');
+  const summaryId = sanitizeId(getTopicAssessmentId(safeTopicId), 'topic');
+  const attemptDocId = sanitizeId(
+    buildAttemptHistoryDocId(safeTopicId, attemptTimestampMs),
+    `att-${Date.now()}`
+  );
+
+  const summaryPath = `users/${uid}/assessmentResults/${summaryId}`;
+  assertActiveAuthSession(uid, OperationType.WRITE, summaryPath);
+
+  const totalQ = Math.min(100, Math.max(1, Math.round(result.totalQuestions)));
+  const correctQ = Math.min(totalQ, Math.max(0, Math.round(result.correctCount)));
+  const score = Math.min(100, Math.max(0, Math.round(result.scorePercent)));
+  const duration = Math.min(240, Math.max(1, Math.round(result.durationMinutes)));
+
+  try {
+    await Promise.all([
+      setDoc(doc(db, 'users', uid, 'assessmentResults', summaryId), {
+        uid,
+        assessmentId: summaryId,
+        domainId: safeDomainId,
+        status: result.status,
+        scorePercent: score,
+        correctCount: correctQ,
+        totalQuestions: totalQ,
+        durationMinutes: duration,
+        updatedAt: serverTimestamp(),
+      }),
+      setDoc(doc(db, 'users', uid, 'assessmentResults', attemptDocId), {
+        uid,
+        assessmentId: attemptDocId,
+        domainId: safeDomainId,
+        status: result.status,
+        scorePercent: score,
+        correctCount: correctQ,
+        totalQuestions: totalQ,
+        durationMinutes: duration,
+        updatedAt: serverTimestamp(),
+      }),
+    ]);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, summaryPath);
+  }
+
+  await appendStudyLog(
+    uid,
+    `Topic quiz (${score}%)`,
+    result.topicTitle,
+    result.status
+  );
+
+  return attemptDocId;
 }
 
 export async function saveRoadmapAssignment(

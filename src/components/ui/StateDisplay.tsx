@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, BookOpen, CheckCircle2, Info, RefreshCw, WifiOff } from 'lucide-react';
+import { AlertTriangle, BookOpen, CheckCircle2, Info, RefreshCw } from 'lucide-react';
 import { useAppState } from '../../context/AppStateContext';
 import { Button } from './Button';
 import { SurfaceCard } from './SurfaceCard';
@@ -46,54 +46,32 @@ export function SampleDataNotice({
       );
     }
 
-    if (syncStatus === 'offline' || !isOnline) {
-      return (
-        <div
-          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-50/80 border border-amber-200 rounded-lg text-amber-900 ${
-            compact ? 'px-3 py-2 text-xs' : 'px-4 py-2.5 text-xs sm:text-sm'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <WifiOff className="w-4 h-4 text-[#D97706] shrink-0" aria-hidden="true" />
-            <p className="truncate">
-              Offline mode · Signed in as{' '}
-              <span className="font-medium">{accountLabel}</span>
-              {hasLoadedCloudProfile ? ' (showing cached progress)' : ''}
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void retryCloudSync()}
-            className="shrink-0 bg-white"
-          >
-            Retry Sync
-          </Button>
-        </div>
-      );
+    if (syncStatus === 'offline' || syncStatus === 'error' || !isOnline) {
+      // Offline and sync error alerts are rendered authoritatively by StudentLayout
+      return null;
     }
 
-    if (syncStatus === 'error') {
+    if (hasLoadedCloudProfile && syncStatus === 'cached') {
       return (
         <div
-          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-red-50/80 border border-red-200 rounded-lg text-red-800 ${
+          className={`flex items-center justify-between gap-3 bg-white border border-slate-200 rounded-lg text-slate-600 ${
             compact ? 'px-3 py-2 text-xs' : 'px-4 py-2.5 text-xs sm:text-sm'
           }`}
         >
           <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" aria-hidden="true" />
+            <Info className="w-4 h-4 text-[#4F46E5] shrink-0" aria-hidden="true" />
             <p className="truncate">
-              Cloud sync paused · Signed in as{' '}
-              <span className="font-medium">{accountLabel}</span>
+              Showing cached profile data · Signed in as{' '}
+              <span className="font-medium text-[#172554]">{profile.email}</span>
             </p>
           </div>
           <Button
             variant="outline"
             size="sm"
             onClick={() => void retryCloudSync()}
-            className="shrink-0 bg-white"
+            className="shrink-0"
           >
-            Retry Sync
+            Refresh
           </Button>
         </div>
       );
@@ -116,6 +94,8 @@ export function SampleDataNotice({
         </div>
       );
     }
+
+    return null;
   }
 
   return (

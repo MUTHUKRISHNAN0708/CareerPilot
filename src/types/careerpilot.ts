@@ -221,6 +221,79 @@ export interface PracticeChallenge {
   };
 }
 
+export type PracticeExerciseFormat =
+  | 'code_challenge'
+  | 'output_prediction'
+  | 'sql_query'
+  | 'scenario_response'
+  | 'test_case_design'
+  | 'debugging'
+  | 'architecture_config'
+  | 'design_critique';
+
+export type PracticeValidationRule =
+  | {
+      kind: 'exact_output';
+      expectedValues: string[];
+      caseSensitive?: boolean;
+      normalizeWhitespace?: boolean;
+    }
+  | {
+      kind: 'pattern_checks';
+      requiredPatterns: { label: string; regexSource: string; flags?: string }[];
+      forbiddenPatterns?: { label: string; regexSource: string; flags?: string }[];
+    }
+  | {
+      kind: 'self_review';
+      rubricChecklist: string[];
+    };
+
+export interface TopicPracticeExercise {
+  id: string;
+  orderInTopic: 1 | 2;
+  title: string;
+  domainId: string;
+  stageId: string;
+  topicId: string;
+  difficulty: SkillLevel;
+  format: PracticeExerciseFormat;
+  estimatedMinutes: number;
+  learningObjective: string;
+  problemStatement: string;
+  instructions: string[];
+  starterPrompt?: string;
+  inputLabel: string;
+  inputPlaceholder: string;
+  expectedOutputOrCriteria: string;
+  validation: PracticeValidationRule;
+  hints: string[];
+  solution: string;
+  solutionExplanation: string;
+}
+
+export interface TopicProgressRecord {
+  topicId: string;
+  domainId: string;
+  status: LearningStatus;
+  updatedAtMs?: number;
+}
+
+export interface PracticeProgressRecord {
+  challengeId: string;
+  domainId: string;
+  status: LearningStatus;
+  estimatedMinutes: number;
+  attempts: number;
+  updatedAtMs?: number;
+}
+
+export interface PracticeValidationOutcome {
+  mode: 'auto_exact' | 'auto_criteria' | 'self_review';
+  passed: boolean;
+  summary: string;
+  checks: { label: string; passed: boolean }[];
+}
+
 export interface AssessmentQuestion {
   id: string;
   question: string;
@@ -251,6 +324,72 @@ export interface AssessmentAttemptRecord {
   correctCount: number;
   totalQuestions: number;
   durationMinutes: number;
+  updatedAtMs?: number;
+}
+
+export interface PublicTopicQuizQuestion {
+  id: string;
+  question: string;
+  options: [string, string, string, string];
+}
+
+export interface PublicTopicQuiz {
+  assessmentId: string;
+  topicId: string;
+  topicTitle: string;
+  topicSummary: string;
+  subtopics: string[];
+  domainId: string;
+  domainTitle: string;
+  stageId: string;
+  stageTitle: string;
+  stageOrderIndex: number;
+  level: SkillLevel;
+  questionCount: number;
+  passingScorePercent: number;
+  durationMinutes: number;
+  questions: PublicTopicQuizQuestion[];
+}
+
+export interface TopicAssessmentQuestionFeedback {
+  questionId: string;
+  question: string;
+  options: [string, string, string, string];
+  selectedIndex: number;
+  correctIndex: 0 | 1 | 2 | 3;
+  isCorrect: boolean;
+  explanation: string;
+}
+
+export interface TopicAssessmentSubmissionResult {
+  assessmentId: string;
+  topicId: string;
+  topicTitle: string;
+  domainId: string;
+  stageId: string;
+  level: SkillLevel;
+  status: LearningStatus;
+  passed: boolean;
+  scorePercent: number;
+  correctCount: number;
+  totalQuestions: number;
+  durationMinutes: number;
+  submittedAtIso: string;
+  questionFeedback: TopicAssessmentQuestionFeedback[];
+}
+
+export interface AssessmentAttemptHistoryEntry {
+  attemptDocId: string;
+  topicId: string;
+  domainId: string;
+  status: LearningStatus;
+  passed: boolean;
+  scorePercent: number;
+  correctCount: number;
+  totalQuestions: number;
+  durationMinutes: number;
+  attemptedAtMs: number;
+  attemptedAtLabel: string;
 }
 
 export interface GuidedProject {
@@ -306,6 +445,12 @@ export interface LearningActivity {
   subject: string;
   timeLabel: string;
   status: LearningStatus;
+  createdAtMs?: number;
+  activityType?: 'Topic Assessment' | 'Practice Exercise' | 'Roadmap Topic' | 'Project Milestone';
+  scorePercent?: number;
+  passed?: boolean;
+  correctCount?: number;
+  totalQuestions?: number;
 }
 
 export interface AdminDomainSummary {

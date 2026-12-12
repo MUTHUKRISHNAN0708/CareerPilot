@@ -1,3 +1,4 @@
+import { ALL_TOPIC_ASSESSMENT_ENTRIES } from '../data/assessments';
 import {
   SAMPLE_ADMIN_SUMMARIES,
   SAMPLE_ASSESSMENTS,
@@ -77,7 +78,7 @@ class SampleCareerPilotRepository implements CareerPilotDataRepository {
         domainsCount: SAMPLE_CAREER_DOMAINS.length,
         roadmapTopicsCount: SAMPLE_ROADMAP_STAGES.reduce((acc, s) => acc + s.topics.length, 0),
         projectsCount: SAMPLE_GUIDED_PROJECTS.length,
-        assessmentsCount: SAMPLE_ASSESSMENTS.length,
+        assessmentsCount: ALL_TOPIC_ASSESSMENT_ENTRIES.length,
       },
     };
   }

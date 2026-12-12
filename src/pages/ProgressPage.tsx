@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { StudentLayout } from '../components/layout/StudentLayout';
 import { Button } from '../components/ui/Button';
 import { ProgressBar } from '../components/ui/ProgressBar';
@@ -6,6 +6,10 @@ import { SampleDataNotice } from '../components/ui/StateDisplay';
 import { StatusIndicator } from '../components/ui/StatusIndicator';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { useAppState } from '../context/AppStateContext';
+import {
+  getDomainAssessmentHierarchy,
+  getTopicAssessmentId,
+} from '../services/assessmentEngine';
 import {
   getModuleCompletionStats,
   getStageCompletionStats,
@@ -18,11 +22,44 @@ export function ProgressPage() {
     activeDomain,
     activeDomainStages,
     progressSummary,
+    assessmentResults,
+    assessmentAttemptHistory,
     navigate,
     setFocusedTopicId,
+    setFocusedAssessmentId,
   } = useAppState();
 
   const hasDistinctModules = progressSummary.totalModulesCount !== progressSummary.totalStagesCount;
+
+  const domainAssessmentHierarchy = useMemo(
+    () =>
+      getDomainAssessmentHierarchy({
+        domainId: activeDomain.id,
+        roadmapStagesForDomain: activeDomainStages,
+        assessmentResults,
+        attemptHistory: assessmentAttemptHistory,
+      }),
+    [activeDomain.id, activeDomainStages, assessmentResults, assessmentAttemptHistory]
+  );
+
+  const topicAssessmentMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { status: 'completed' | 'in_progress' | 'not_started'; scorePercent: number | null }
+    >();
+    for (const stage of domainAssessmentHierarchy.stages) {
+      for (const topic of stage.topics) {
+        map.set(topic.topicId, {
+          status:
+            topic.assessmentStatus === 'completed' || topic.assessmentStatus === 'in_progress'
+              ? topic.assessmentStatus
+              : 'not_started',
+          scorePercent: topic.bestScorePercent ?? topic.latestScorePercent,
+        });
+      }
+    }
+    return map;
+  }, [domainAssessmentHierarchy]);
 
   return (
     <StudentLayout
@@ -236,9 +273,15 @@ export function ProgressPage() {
 
         {/* Detailed Topic Breakdown Table */}
         <SurfaceCard padding="lg">
-          <h2 className="font-display text-base font-semibold text-[#172554] pb-4 border-b border-slate-100">
-            Topic-by-Topic Roadmap Status ({activeDomain.title})
-          </h2>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
+            <h2 className="font-display text-base font-semibold text-[#172554]">
+              Topic-by-Topic Roadmap Status ({activeDomain.title})
+            </h2>
+            <p className="text-xs font-mono text-slate-500 tabular-nums">
+              Topic assessments passed: {domainAssessmentHierarchy.passedTopicsCount} /{' '}
+              {domainAssessmentHierarchy.totalTopicsCount}
+            </p>
+          </div>
 
           <div className="overflow-x-auto mt-2">
             <table className="w-full text-left border-collapse text-sm">
@@ -246,39 +289,71 @@ export function ProgressPage() {
                 <tr className="border-b border-slate-200 text-xs text-slate-500">
                   <th className="py-3 pr-4 font-medium">Stage &amp; Topic</th>
                   <th className="py-3 px-4 font-medium">Level</th>
-                  <th className="py-3 pl-4 font-medium text-right">Saved Status</th>
+                  <th className="py-3 px-4 font-medium">Topic Assessment</th>
+                  <th className="py-3 pl-4 font-medium text-right">Roadmap Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {activeDomainStages.flatMap((stage) =>
                   stage.modules.flatMap((mod) =>
-                    mod.topics.map((topic) => (
-                      <tr key={topic.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 pr-4">
-                          <p className="text-[11px] font-medium text-[#4F46E5]">
-                            {mod.title === stage.title
-                              ? stage.title
-                              : `Stage ${stage.orderIndex} · ${mod.title}`}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setFocusedTopicId(topic.id);
-                              navigate('/roadmap');
-                            }}
-                            className="font-medium text-[#1E293B] hover:text-[#4F46E5] text-left cursor-pointer"
-                          >
-                            {topic.title}
-                          </button>
-                        </td>
-                        <td className="py-3 px-4 text-xs text-slate-600">{stage.level}</td>
-                        <td className="py-3 pl-4 text-right">
-                          <div className="inline-flex justify-end">
-                            <StatusIndicator status={topic.status} />
-                          </div>
-                        </td>
-                      </tr>
-                    ))
+                    mod.topics.map((topic) => {
+                      const quizInfo = topicAssessmentMap.get(topic.id);
+                      const score = quizInfo?.scorePercent ?? null;
+                      const quizStatus = quizInfo?.status ?? 'not_started';
+
+                      return (
+                        <tr key={topic.id} className="hover:bg-slate-50/70">
+                          <td className="py-3 pr-4">
+                            <p className="text-[11px] font-medium text-[#4F46E5]">
+                              {mod.title === stage.title
+                                ? stage.title
+                                : `Stage ${stage.orderIndex} · ${mod.title}`}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFocusedTopicId(topic.id);
+                                navigate('/roadmap');
+                              }}
+                              className="font-medium text-[#1E293B] hover:text-[#4F46E5] text-left cursor-pointer"
+                            >
+                              {topic.title}
+                            </button>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600">{stage.level}</td>
+                          <td className="py-3 px-4 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {quizStatus === 'completed' ? (
+                                <span className="font-semibold text-[#16A34A] font-mono tabular-nums">
+                                  Passed{score !== null ? ` · ${score}%` : ''}
+                                </span>
+                              ) : quizStatus === 'in_progress' ? (
+                                <span className="font-semibold text-[#D97706] font-mono tabular-nums">
+                                  Needs Review{score !== null ? ` · ${score}%` : ''}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">Not attempted</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFocusedAssessmentId(getTopicAssessmentId(topic.id));
+                                  navigate('/assessments');
+                                }}
+                                className="text-[#4F46E5] hover:underline font-medium cursor-pointer"
+                              >
+                                {quizStatus === 'not_started' ? 'Take Quiz' : 'Retake'}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-3 pl-4 text-right">
+                            <div className="inline-flex justify-end">
+                              <StatusIndicator status={topic.status} />
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )
                 )}
               </tbody>

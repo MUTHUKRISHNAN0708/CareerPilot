@@ -1,4 +1,5 @@
 import {
+  AssessmentAttemptHistoryEntry,
   AssessmentAttemptRecord,
   AssessmentModule,
   LearningStatus,
@@ -227,7 +228,7 @@ export function buildDailyLearningPlan(params: {
   completedPracticeIds?: string[];
   assessmentResults?: Record<string, AssessmentAttemptRecord>;
 }): TodayPlanItem[] {
-  const { stages, skillLevel, checkedPlanIds } = params;
+  const { stages, skillLevel } = params;
 
   const items: TodayPlanItem[] = [];
 
@@ -243,24 +244,19 @@ export function buildDailyLearningPlan(params: {
       const incompleteTopics = mod.topics.filter((t) => t.status !== 'completed');
       for (const topic of incompleteTopics) {
         const planId = `plan-topic-${topic.id}`;
-        const isDone = topic.status === 'completed' || checkedPlanIds.includes(planId);
 
         items.push({
           id: planId,
           title: topic.title,
           type: 'Concept Study',
           durationMinutes: 0,
-          status: isDone
-            ? 'completed'
-            : topic.status === 'in_progress'
-              ? 'in_progress'
-              : 'not_started',
+          status: topic.status === 'in_progress' ? 'in_progress' : 'not_started',
           targetRoute: '/roadmap',
           topicId: topic.id,
           stageLabel:
             stage.modules.length === 1 || mod.title === stage.title
               ? stage.title
-              : `Stage ${stage.orderIndex} · ${mod.title.replace(/^Module \d+:\s*/i, '')}`,
+              : `${stage.title} · ${mod.title.replace(/^Module \d+:\s*/i, '')}`,
         });
 
         if (items.length >= 3) {
@@ -313,6 +309,8 @@ export function computeRealProgressMetrics(params: {
   checkedPlanIds: string[];
   completedPracticeIds: string[];
   assessmentResults: Record<string, AssessmentAttemptRecord>;
+  assessmentAttemptHistory?: Record<string, AssessmentAttemptHistoryEntry[]>;
+  domainTopicIds?: string[];
   todayPlan: TodayPlanItem[];
 }): RealProgressSummary {
   const {
@@ -322,6 +320,8 @@ export function computeRealProgressMetrics(params: {
     assessments,
     completedPracticeIds,
     assessmentResults,
+    assessmentAttemptHistory = {},
+    domainTopicIds,
     todayPlan,
   } = params;
 
@@ -370,9 +370,19 @@ export function computeRealProgressMetrics(params: {
   );
 
   const domainAssessments = assessments.filter((a) => a.domainId === normalizedDomain);
-  const completedDomainAssessments = domainAssessments.filter(
-    (a) => assessmentResults[a.id]?.status === 'completed'
-  );
+  const completedTopicAssessmentsCount = domainTopicIds
+    ? domainTopicIds.filter((topicId) => {
+        const summary = assessmentResults[`topic-${topicId}`];
+        const history = assessmentAttemptHistory[topicId] ?? [];
+        return (
+          summary?.status === 'completed' ||
+          history.some((attempt) => attempt.passed || attempt.status === 'completed')
+        );
+      }).length
+    : domainAssessments.filter((a) => assessmentResults[a.id]?.status === 'completed').length;
+  const totalTopicAssessmentsCount = domainTopicIds
+    ? domainTopicIds.length
+    : domainAssessments.length;
 
   const completedActivitiesCount = completedTopics.length;
   const totalActivitiesCount = allTopics.length;
@@ -386,7 +396,9 @@ export function computeRealProgressMetrics(params: {
   const pendingStageTopicsCount = targetStageTopics.filter((t) => t.status !== 'completed').length;
 
   const nextMatch = getNextIncompleteTopic(stages, profile.currentSkillLevel);
-  const currentStage = nextMatch?.stage ?? stages[0];
+  const currentStage =
+    nextMatch?.stage ??
+    (stages.length > 0 ? stages[stages.length - 1] : undefined);
 
   return {
     completedTopicsCount: completedTopics.length,
@@ -399,8 +411,8 @@ export function computeRealProgressMetrics(params: {
     levelBreakdown,
     completedPracticesCount: completedDomainPractices.length,
     totalPracticesCount: domainPractices.length,
-    completedAssessmentsCount: completedDomainAssessments.length,
-    totalAssessmentsCount: domainAssessments.length,
+    completedAssessmentsCount: completedTopicAssessmentsCount,
+    totalAssessmentsCount: totalTopicAssessmentsCount,
     completedActivitiesCount,
     totalActivitiesCount,
     overallProgressPercent,

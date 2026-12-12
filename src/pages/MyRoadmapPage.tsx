@@ -5,6 +5,7 @@ import {
   ChevronRight,
   ChevronUp,
   Circle,
+  ClipboardCheck,
 } from 'lucide-react';
 import { StudentLayout } from '../components/layout/StudentLayout';
 import { Button } from '../components/ui/Button';
@@ -13,6 +14,11 @@ import { EmptyState, SampleDataNotice } from '../components/ui/StateDisplay';
 import { StatusIndicator } from '../components/ui/StatusIndicator';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
 import { useAppState } from '../context/AppStateContext';
+import { TOPIC_ASSESSMENT_MAP } from '../data/assessments';
+import {
+  getTopicAssessmentId,
+  TOPIC_ASSESSMENT_PASS_PERCENT,
+} from '../services/assessmentEngine';
 import { LearningStatus, RoadmapStage, SkillLevel } from '../types/careerpilot';
 import {
   getModuleCompletionStats,
@@ -32,6 +38,9 @@ export function MyRoadmapPage() {
     setTopicStatus,
     focusedTopicId,
     setFocusedTopicId,
+    setFocusedAssessmentId,
+    assessmentResults,
+    assessmentAttemptHistory,
     nextIncompleteTopic,
     progressSummary,
     navigate,
@@ -236,20 +245,73 @@ export function MyRoadmapPage() {
         </div>
 
         {isExpanded && (
-          <div className="mt-3.5 ml-6 pt-3.5 border-t border-slate-100">
-            <p className="text-xs font-semibold text-[#172554] mb-2">Subtopics</p>
-            {subtopics.length > 0 ? (
-              <ul className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-xs sm:text-sm text-slate-700 list-disc pl-4">
-                {subtopics.map((sub, idx) => (
-                  <li key={idx} className="leading-relaxed">
-                    {sub}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-xs text-slate-500">
-                Core concepts covered in the topic explanation above.
-              </p>
+          <div className="mt-3.5 ml-6 pt-3.5 border-t border-slate-100 space-y-3">
+            <div>
+              <p className="text-xs font-semibold text-[#172554] mb-2">Subtopics</p>
+              {subtopics.length > 0 ? (
+                <ul className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-xs sm:text-sm text-slate-700 list-disc pl-4">
+                  {subtopics.map((sub, idx) => (
+                    <li key={idx} className="leading-relaxed">
+                      {sub}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Core concepts covered in the topic explanation above.
+                </p>
+              )}
+            </div>
+
+            {TOPIC_ASSESSMENT_MAP[topic.id] && (
+              <div className="pt-2.5 border-t border-slate-100/80 flex flex-wrap items-center justify-between gap-3">
+                {(() => {
+                  const quizEntry = TOPIC_ASSESSMENT_MAP[topic.id];
+                  const qCount = quizEntry.questions.length;
+                  const summary = assessmentResults[getTopicAssessmentId(topic.id)];
+                  const history = assessmentAttemptHistory[topic.id] ?? [];
+                  const bestScore =
+                    history.length > 0
+                      ? Math.max(...history.map((a) => a.scorePercent))
+                      : summary?.scorePercent ?? null;
+                  const passed =
+                    (bestScore !== null && bestScore >= TOPIC_ASSESSMENT_PASS_PERCENT) ||
+                    summary?.status === 'completed';
+
+                  return (
+                    <>
+                      <span className="text-xs text-slate-500">
+                        {bestScore !== null ? (
+                          <span
+                            className={`font-medium ${
+                              passed ? 'text-[#16A34A]' : 'text-[#D97706]'
+                            }`}
+                          >
+                            Topic Quiz: {passed ? 'Passed' : 'Needs Review'} · Best {bestScore}%
+                          </span>
+                        ) : (
+                          `Topic Quiz: ${qCount} questions available`
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFocusedAssessmentId(getTopicAssessmentId(topic.id));
+                          navigate('/assessments');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 bg-white text-[#172554] hover:border-[#4F46E5] hover:text-[#4F46E5] transition-colors cursor-pointer"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {bestScore !== null
+                            ? `Retake Topic Quiz (${qCount} Qs)`
+                            : `Take Topic Quiz (${qCount} Qs)`}
+                        </span>
+                      </button>
+                    </>
+                  );
+                })()}
+              </div>
             )}
           </div>
         )}

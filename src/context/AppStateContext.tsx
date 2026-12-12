@@ -15,6 +15,7 @@ import {
   classifyFirestoreError,
   ensureFirestoreOnline,
   googleProvider,
+  markFirestoreNetworkNeedsReconnect,
   OperationType,
 } from '../firebase';
 import {
@@ -27,6 +28,13 @@ import {
   SAMPLE_STUDENT_PROFILE,
 } from '../data/sampleData';
 import {
+  buildAttemptHistoryDocId,
+  getTopicAssessmentId,
+  getTopicIdsForDomain,
+  gradeTopicAssessmentSubmission,
+} from '../services/assessmentEngine';
+import { getTopicPracticeExerciseById } from '../services/practiceEngine';
+import {
   checkIsAdmin,
   createUserProfileFromRegistration,
   fetchUserLearningState,
@@ -36,20 +44,26 @@ import {
   savePracticeProgress,
   saveProjectProgress,
   saveRoadmapAssignment,
+  saveTopicAssessmentAttempt,
+  saveTopicPracticeProgress,
   saveTopicProgress,
   updateUserProfileDoc,
 } from '../services/firestoreService';
 import {
   AppRoute,
+  AssessmentAttemptHistoryEntry,
   AssessmentAttemptRecord,
   CareerDomain,
   GuidedProject,
   LearningActivity,
   LearningStatus,
+  PracticeProgressRecord,
   RoadmapStage,
   RoadmapTopic,
   StudentProfile,
   TodayPlanItem,
+  TopicAssessmentSubmissionResult,
+  TopicProgressRecord,
 } from '../types/careerpilot';
 import {
   buildDailyLearningPlan,
@@ -152,7 +166,7 @@ function applyProjectOverrides(
   });
 }
 
-export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'cached' | 'offline' | 'error';
 
 interface RegistrationDefaults {
   academicBackground?: string;
@@ -192,6 +206,7 @@ interface AppStateContextValue {
   selectActiveDomain: (domainId: string) => void;
   roadmapStages: RoadmapStage[];
   activeDomainStages: RoadmapStage[];
+  topicProgressMap: Record<string, TopicProgressRecord>;
   toggleTopicStatus: (topicId: string) => void;
   setTopicStatus: (topicId: string, status: LearningStatus) => void;
   focusedTopicId: string | null;
@@ -208,7 +223,18 @@ interface AppStateContextValue {
   toggleResourceBookmark: (resourceId: string) => void;
   completedPracticeIds: string[];
   markPracticeCompleted: (challengeId: string) => void;
+  practiceProgressMap: Record<string, PracticeProgressRecord>;
+  updateTopicPracticeProgress: (
+    exerciseId: string,
+    nextStatus: 'not_started' | 'in_progress' | 'completed'
+  ) => void;
   assessmentResults: Record<string, AssessmentAttemptRecord>;
+  assessmentAttemptHistory: Record<string, AssessmentAttemptHistoryEntry[]>;
+  submitTopicAssessment: (
+    domainId: string,
+    topicId: string,
+    answers: Record<string, number>
+  ) => TopicAssessmentSubmissionResult | null;
   submitAssessmentAttempt: (
     assessmentId: string,
     correctCount: number,
@@ -259,11 +285,21 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
   const [profile, setProfile] = useState<StudentProfile>(SAMPLE_STUDENT_PROFILE);
   const [roadmapStages, setRoadmapStages] = useState<RoadmapStage[]>(SAMPLE_ROADMAP_STAGES);
+  const [topicProgressMap, setTopicProgressMap] = useState<Record<string, TopicProgressRecord>>(
+    {}
+  );
   const [projects, setProjects] = useState<GuidedProject[]>(SAMPLE_GUIDED_PROJECTS);
   const [bookmarkedResourceIds, setBookmarkedResourceIds] = useState<string[]>([]);
   const [completedPracticeIds, setCompletedPracticeIds] = useState<string[]>([]);
+  const [practiceProgressMap, setPracticeProgressMap] = useState<
+    Record<string, PracticeProgressRecord>
+  >({});
+  const practiceProgressMapRef = useRef<Record<string, PracticeProgressRecord>>({});
   const [assessmentResults, setAssessmentResults] = useState<
     Record<string, AssessmentAttemptRecord>
+  >({});
+  const [assessmentAttemptHistory, setAssessmentAttemptHistory] = useState<
+    Record<string, AssessmentAttemptHistoryEntry[]>
   >({});
   const [checkedPlanIds, setCheckedPlanIds] = useState<string[]>([]);
   const [recentActivities, setRecentActivities] = useState<LearningActivity[]>(
@@ -291,8 +327,20 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const handleWriteSyncSuccess = () => {
+    autoRetryCountRef.current = 0;
+    clearAutoRetryTimer();
+    setSyncError(null);
+    if (syncStatusRef.current === 'offline' || syncStatusRef.current === 'error') {
+      setSyncStatus('synced');
+    }
+  };
+
   const handleWriteSyncFailure = (err: unknown, op: OperationType, path: string) => {
     const classified = classifyFirestoreError(err, op, path);
+    if (classified.category === 'offline') {
+      markFirestoreNetworkNeedsReconnect();
+    }
     setSyncError(classified);
     setSyncStatus(classified.category === 'offline' ? 'offline' : 'error');
   };
@@ -301,19 +349,23 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     user: User,
     options?: {
       isManualRetry?: boolean;
+      fromOnlineEvent?: boolean;
       defaults?: RegistrationDefaults;
     }
   ): Promise<void> => {
+    if (options?.isManualRetry || options?.fromOnlineEvent) {
+      autoRetryCountRef.current = 0;
+      clearAutoRetryTimer();
+      setSyncError(null);
+    }
+
     if (inFlightSyncRef.current && inFlightSyncRef.current.uid === user.uid) {
       return inFlightSyncRef.current.promise;
     }
 
     const epoch = authEpochRef.current;
-    if (options?.isManualRetry) {
-      autoRetryCountRef.current = 0;
-      clearAutoRetryTimer();
-      setSyncError(null);
-    }
+    const shouldForceReconnect =
+      Boolean(options?.fromOnlineEvent) || syncStatusRef.current === 'offline';
 
     const syncToken = Symbol('sync');
     const syncPromise = (async () => {
@@ -322,7 +374,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
       try {
         if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-          await ensureFirestoreOnline();
+          await ensureFirestoreOnline(shouldForceReconnect);
         }
 
         if (epoch !== authEpochRef.current || auth.currentUser?.uid !== user.uid) {
@@ -338,10 +390,22 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
+        const isSameLoadedUser = loadedUidRef.current === user.uid;
         loadedUidRef.current = user.uid;
         setHasLoadedCloudProfile(true);
         setIsAdminUser(adminFlag);
         setProfile(persisted.profile);
+        setTopicProgressMap((prev) => {
+          const merged: Record<string, TopicProgressRecord> = {};
+          for (const [id, rec] of Object.entries(persisted.topicProgressMap)) {
+            merged[id] = {
+              ...rec,
+              updatedAtMs:
+                rec.updatedAtMs ?? (isSameLoadedUser ? prev[id]?.updatedAtMs : undefined),
+            };
+          }
+          return merged;
+        });
         setRoadmapStages(
           applyTopicOverrides(
             SAMPLE_ROADMAP_STAGES.map((stage) => {
@@ -370,16 +434,27 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         );
         setBookmarkedResourceIds(persisted.bookmarkedResourceIds);
         setCompletedPracticeIds(persisted.completedPracticeIds);
+        const mergedPracticeMap: Record<string, PracticeProgressRecord> = {};
+        for (const [id, rec] of Object.entries(persisted.practiceProgressMap)) {
+          mergedPracticeMap[id] = {
+            ...rec,
+            updatedAtMs:
+              rec.updatedAtMs ??
+              (isSameLoadedUser ? practiceProgressMapRef.current[id]?.updatedAtMs : undefined),
+          };
+        }
+        practiceProgressMapRef.current = mergedPracticeMap;
+        setPracticeProgressMap(mergedPracticeMap);
         setAssessmentResults(persisted.assessmentResults);
+        setAssessmentAttemptHistory(persisted.assessmentAttemptHistory);
         setCheckedPlanIds(persisted.checkedPlanIds);
         setRecentActivities(persisted.recentActivities);
 
-        if (persisted.syncedFromServer) {
-          autoRetryCountRef.current = 0;
-          clearAutoRetryTimer();
-          setSyncStatus('synced');
-          setSyncError(null);
-        } else {
+        autoRetryCountRef.current = 0;
+        clearAutoRetryTimer();
+
+        if (persisted.offlineDetected) {
+          markFirestoreNetworkNeedsReconnect();
           setSyncStatus('offline');
           setSyncError(
             classifyFirestoreError(
@@ -388,6 +463,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
               `users/${user.uid}`
             )
           );
+        } else if (persisted.syncedFromServer) {
+          setSyncStatus('synced');
+          setSyncError(null);
+        } else {
+          setSyncStatus('cached');
+          setSyncError(null);
         }
       } catch (err) {
         if (epoch !== authEpochRef.current || auth.currentUser?.uid !== user.uid) {
@@ -402,6 +483,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         setSyncError(classified);
 
         if (classified.category === 'offline') {
+          markFirestoreNetworkNeedsReconnect();
           setSyncStatus('offline');
           if (
             (typeof navigator === 'undefined' || navigator.onLine !== false) &&
@@ -414,6 +496,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
               if (
                 authEpochRef.current === epoch &&
                 auth.currentUser?.uid === user.uid &&
+                !inFlightSyncRef.current &&
                 (typeof navigator === 'undefined' || navigator.onLine !== false)
               ) {
                 void syncUserCloudState(user);
@@ -421,6 +504,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
             }, delayMs);
           }
         } else {
+          clearAutoRetryTimer();
           setSyncStatus('error');
         }
       } finally {
@@ -455,6 +539,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const handleOffline = () => {
       setIsOnline(false);
+      markFirestoreNetworkNeedsReconnect();
       clearAutoRetryTimer();
       const currentUser = authUserRef.current;
       if (currentUser) {
@@ -472,14 +557,19 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
 
     const handleOnline = () => {
       setIsOnline(true);
+      markFirestoreNetworkNeedsReconnect();
       const currentUser = authUserRef.current;
       if (
         currentUser &&
         (syncStatusRef.current === 'offline' ||
           syncStatusRef.current === 'error' ||
+          syncStatusRef.current === 'cached' ||
           loadedUidRef.current !== currentUser.uid)
       ) {
-        void syncUserCloudState(currentUser, { isManualRetry: true });
+        void syncUserCloudState(currentUser, {
+          isManualRetry: true,
+          fromOnlineEvent: true,
+        });
       }
     };
 
@@ -518,10 +608,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         setIsAdminUser(false);
         setProfile(SAMPLE_STUDENT_PROFILE);
         setRoadmapStages(SAMPLE_ROADMAP_STAGES);
+        setTopicProgressMap({});
         setProjects(SAMPLE_GUIDED_PROJECTS);
         setBookmarkedResourceIds([]);
         setCompletedPracticeIds([]);
+        practiceProgressMapRef.current = {};
+        setPracticeProgressMap({});
         setAssessmentResults({});
+        setAssessmentAttemptHistory({});
         setCheckedPlanIds([]);
         setRecentActivities(SAMPLE_RECENT_ACTIVITIES);
         setFocusedTopicId(null);
@@ -591,6 +685,12 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       loadedUidRef.current = currentUser.uid;
       setHasLoadedCloudProfile(true);
       setProfile(createdProfile);
+      setTopicProgressMap({});
+      practiceProgressMapRef.current = {};
+      setPracticeProgressMap({});
+      setCompletedPracticeIds([]);
+      setAssessmentResults({});
+      setAssessmentAttemptHistory({});
       setAuthUser(currentUser);
       setSyncStatus('synced');
       setSyncError(null);
@@ -666,10 +766,14 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       setIsAdminUser(false);
       setProfile(SAMPLE_STUDENT_PROFILE);
       setRoadmapStages(SAMPLE_ROADMAP_STAGES);
+      setTopicProgressMap({});
       setProjects(SAMPLE_GUIDED_PROJECTS);
       setBookmarkedResourceIds([]);
       setCompletedPracticeIds([]);
+      practiceProgressMapRef.current = {};
+      setPracticeProgressMap({});
       setAssessmentResults({});
+      setAssessmentAttemptHistory({});
       setCheckedPlanIds([]);
       setRecentActivities(SAMPLE_RECENT_ACTIVITIES);
       setFocusedTopicId(null);
@@ -726,6 +830,11 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
+  const activeDomainTopicIds = useMemo(
+    () => getTopicIdsForDomain(activeDomain.id),
+    [activeDomain.id]
+  );
+
   const progressSummary = useMemo(
     () =>
       computeRealProgressMetrics({
@@ -736,6 +845,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         checkedPlanIds,
         completedPracticeIds,
         assessmentResults,
+        assessmentAttemptHistory,
+        domainTopicIds: activeDomainTopicIds,
         todayPlan,
       }),
     [
@@ -744,6 +855,8 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       checkedPlanIds,
       completedPracticeIds,
       assessmentResults,
+      assessmentAttemptHistory,
+      activeDomainTopicIds,
       todayPlan,
     ]
   );
@@ -784,8 +897,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       ])
         .then(() => {
           if (epoch === authEpochRef.current && auth.currentUser?.uid === authUser.uid) {
-            setSyncStatus('synced');
-            setSyncError(null);
+            handleWriteSyncSuccess();
           }
         })
         .catch((err) => {
@@ -835,8 +947,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       ])
         .then(() => {
           if (epoch === authEpochRef.current && auth.currentUser?.uid === authUser.uid) {
-            setSyncStatus('synced');
-            setSyncError(null);
+            handleWriteSyncSuccess();
           }
         })
         .catch((err) => {
@@ -873,6 +984,17 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       })
     );
 
+    const nowMs = Date.now();
+    setTopicProgressMap((prev) => ({
+      ...prev,
+      [topicId]: {
+        topicId,
+        domainId: matchedDomainId,
+        status: nextStatus,
+        updatedAtMs: nowMs,
+      },
+    }));
+
     const epoch = authEpochRef.current;
     if (authUser && auth.currentUser?.uid === authUser.uid) {
       void saveTopicProgress(
@@ -884,6 +1006,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       )
         .then(() => {
           if (epoch !== authEpochRef.current) return;
+          handleWriteSyncSuccess();
           setRecentActivities((prev) => [
             {
               id: `local-${Date.now()}`,
@@ -987,6 +1110,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       )
         .then(() => {
           if (epoch !== authEpochRef.current) return;
+          handleWriteSyncSuccess();
           setRecentActivities((prev) => [
             {
               id: `local-${Date.now()}`,
@@ -1017,15 +1141,21 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   }) => {
     const epoch = authEpochRef.current;
     if (authUser && auth.currentUser?.uid === authUser.uid) {
-      void saveLearningPreferences(authUser.uid, next).catch((err) => {
-        if (epoch === authEpochRef.current && auth.currentUser?.uid === authUser.uid) {
-          handleWriteSyncFailure(
-            err,
-            OperationType.WRITE,
-            `users/${authUser.uid}/learningPreferences/default`
-          );
-        }
-      });
+      void saveLearningPreferences(authUser.uid, next)
+        .then(() => {
+          if (epoch === authEpochRef.current && auth.currentUser?.uid === authUser.uid) {
+            handleWriteSyncSuccess();
+          }
+        })
+        .catch((err) => {
+          if (epoch === authEpochRef.current && auth.currentUser?.uid === authUser.uid) {
+            handleWriteSyncFailure(
+              err,
+              OperationType.WRITE,
+              `users/${authUser.uid}/learningPreferences/default`
+            );
+          }
+        });
     }
   };
 
@@ -1067,6 +1197,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       )
         .then(() => {
           if (epoch !== authEpochRef.current) return;
+          handleWriteSyncSuccess();
           setRecentActivities((prev) => [
             {
               id: `local-${Date.now()}`,
@@ -1088,6 +1219,168 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           }
         });
     }
+  };
+
+  const updateTopicPracticeProgress = (
+    exerciseId: string,
+    nextStatus: 'not_started' | 'in_progress' | 'completed'
+  ) => {
+    const exercise = getTopicPracticeExerciseById(exerciseId);
+    if (!exercise) return;
+
+    const prevRecord = practiceProgressMapRef.current[exercise.id];
+    const nextAttempts = Math.min(1000, Math.max(1, (prevRecord?.attempts ?? 0) + 1));
+    const nextRecord: PracticeProgressRecord = {
+      challengeId: exercise.id,
+      domainId: exercise.domainId,
+      status: nextStatus,
+      estimatedMinutes: Math.min(240, Math.max(1, Math.round(exercise.estimatedMinutes))),
+      attempts: nextAttempts,
+      updatedAtMs: Date.now(),
+    };
+
+    const nextMap = {
+      ...practiceProgressMapRef.current,
+      [exercise.id]: nextRecord,
+    };
+    practiceProgressMapRef.current = nextMap;
+    setPracticeProgressMap(nextMap);
+
+    // Keep local completedPracticeIds UI state synced without overflowing learningPreferences/default (max 50)
+    setCompletedPracticeIds((prev) => {
+      if (nextStatus === 'completed') {
+        return prev.includes(exercise.id) ? prev : [...prev, exercise.id];
+      }
+      return prev.includes(exercise.id) ? prev.filter((id) => id !== exercise.id) : prev;
+    });
+
+    const epoch = authEpochRef.current;
+    if (authUser && auth.currentUser?.uid === authUser.uid) {
+      void saveTopicPracticeProgress(authUser.uid, {
+        exerciseId: exercise.id,
+        domainId: exercise.domainId,
+        status: nextStatus,
+        estimatedMinutes: nextRecord.estimatedMinutes,
+        attempts: nextAttempts,
+        exerciseTitle: exercise.title,
+      })
+        .then(() => {
+          if (epoch !== authEpochRef.current) return;
+          handleWriteSyncSuccess();
+          if (nextStatus === 'completed' || nextStatus === 'in_progress') {
+            setRecentActivities((prev) => [
+              {
+                id: `local-${Date.now()}`,
+                action:
+                  nextStatus === 'completed'
+                    ? 'Completed practice exercise'
+                    : 'Saved practice progress',
+                subject: exercise.title,
+                timeLabel: 'Just now',
+                status: nextStatus,
+              },
+              ...prev.slice(0, 11),
+            ]);
+          }
+        })
+        .catch((err) => {
+          if (epoch === authEpochRef.current && auth.currentUser?.uid === authUser.uid) {
+            handleWriteSyncFailure(
+              err,
+              OperationType.WRITE,
+              `users/${authUser.uid}/practiceProgress/${exercise.id}`
+            );
+          }
+        });
+    }
+  };
+
+  const submitTopicAssessment = (
+    domainId: string,
+    topicId: string,
+    answers: Record<string, number>
+  ): TopicAssessmentSubmissionResult | null => {
+    let graded: TopicAssessmentSubmissionResult;
+    try {
+      graded = gradeTopicAssessmentSubmission({ domainId, topicId, answers });
+    } catch {
+      return null;
+    }
+
+    const nowMs = Date.now();
+    const summaryId = getTopicAssessmentId(graded.topicId);
+    const attemptDocId = buildAttemptHistoryDocId(graded.topicId, nowMs);
+    const attemptedAtLabel = new Date(nowMs).toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const summaryRecord: AssessmentAttemptRecord = {
+      assessmentId: summaryId,
+      domainId: graded.domainId,
+      status: graded.status,
+      scorePercent: graded.scorePercent,
+      correctCount: graded.correctCount,
+      totalQuestions: graded.totalQuestions,
+      durationMinutes: graded.durationMinutes,
+      updatedAtMs: nowMs,
+    };
+
+    const historyEntry: AssessmentAttemptHistoryEntry = {
+      attemptDocId,
+      topicId: graded.topicId,
+      domainId: graded.domainId,
+      status: graded.status,
+      passed: graded.passed,
+      scorePercent: graded.scorePercent,
+      correctCount: graded.correctCount,
+      totalQuestions: graded.totalQuestions,
+      durationMinutes: graded.durationMinutes,
+      attemptedAtMs: nowMs,
+      attemptedAtLabel,
+    };
+
+    // Update assessment state only — roadmap topicProgress is intentionally untouched
+    setAssessmentResults((prev) => ({
+      ...prev,
+      [summaryId]: summaryRecord,
+    }));
+    setAssessmentAttemptHistory((prev) => ({
+      ...prev,
+      [graded.topicId]: [historyEntry, ...(prev[graded.topicId] ?? [])],
+    }));
+
+    const epoch = authEpochRef.current;
+    if (authUser && auth.currentUser?.uid === authUser.uid) {
+      void saveTopicAssessmentAttempt(authUser.uid, graded, nowMs)
+        .then(() => {
+          if (epoch !== authEpochRef.current) return;
+          handleWriteSyncSuccess();
+          setRecentActivities((prev) => [
+            {
+              id: `local-${nowMs}`,
+              action: `Topic quiz (${graded.scorePercent}%)`,
+              subject: graded.topicTitle,
+              timeLabel: 'Just now',
+              status: graded.status,
+            },
+            ...prev.slice(0, 11),
+          ]);
+        })
+        .catch((err) => {
+          if (epoch === authEpochRef.current && auth.currentUser?.uid === authUser.uid) {
+            handleWriteSyncFailure(
+              err,
+              OperationType.WRITE,
+              `users/${authUser.uid}/assessmentResults/${summaryId}`
+            );
+          }
+        });
+    }
+
+    return graded;
   };
 
   const submitAssessmentAttempt = (
@@ -1120,6 +1413,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       void saveAssessmentResult(authUser.uid, record, assessment.title)
         .then(() => {
           if (epoch !== authEpochRef.current) return;
+          handleWriteSyncSuccess();
           setRecentActivities((prev) => [
             {
               id: `local-${Date.now()}`,
@@ -1199,6 +1493,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         selectActiveDomain,
         roadmapStages,
         activeDomainStages,
+        topicProgressMap,
         toggleTopicStatus,
         setTopicStatus,
         focusedTopicId,
@@ -1215,7 +1510,11 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         toggleResourceBookmark,
         completedPracticeIds,
         markPracticeCompleted,
+        practiceProgressMap,
+        updateTopicPracticeProgress,
         assessmentResults,
+        assessmentAttemptHistory,
+        submitTopicAssessment,
         submitAssessmentAttempt,
         checkedPlanIds,
         toggleDailyPlanItem,

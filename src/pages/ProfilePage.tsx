@@ -3,7 +3,6 @@ import { StudentLayout } from '../components/layout/StudentLayout';
 import { Button } from '../components/ui/Button';
 import { SampleDataNotice } from '../components/ui/StateDisplay';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
-import { VisualAsset } from '../components/ui/VisualAsset';
 import { useAppState } from '../context/AppStateContext';
 import { BLUEPRINT_LIMITS } from '../firebase';
 import { SkillLevel } from '../types/careerpilot';
@@ -68,12 +67,6 @@ export function ProfilePage() {
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <SurfaceCard padding="lg" className="lg:col-span-4 text-center">
-            <VisualAsset
-              src={profile.avatarUrl}
-              alt={`${profile.fullName} avatar`}
-              fallbackTitle={profile.fullName}
-              className="w-24 h-24 rounded-full mx-auto mb-4"
-            />
             <h2 className="font-display text-lg font-bold text-[#172554]">{profile.fullName}</h2>
             <p className="font-mono text-xs text-[#4F46E5] mt-0.5">@{profile.username}</p>
             <p className="text-xs text-slate-500 mt-1">{profile.email}</p>
